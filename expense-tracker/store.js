@@ -66,7 +66,35 @@ async function firebaseStore() {
     saveCategory: (c) => F.setDoc(userDoc("categories", c.id), c),
     deleteCategory: (id) => F.deleteDoc(userDoc("categories", id)),
     saveSettings: (s) => F.setDoc(userDoc("meta", "settings"), s),
+    // Bill photos live in their own documents so the expense list stays small.
+    saveBill: (id, image) => F.setDoc(userDoc("bills", id), { image }),
+    async loadBill(id) {
+      const snap = await F.getDoc(userDoc("bills", id));
+      return snap.exists() ? snap.data().image : null;
+    },
+    deleteBill: (id) => F.deleteDoc(userDoc("bills", id)),
   };
+}
+
+// Bill photos are too large for localStorage, so demo mode keeps them in IndexedDB.
+let billDb;
+function openBillDb() {
+  billDb ??= new Promise((resolve, reject) => {
+    const req = indexedDB.open("expense-tracker", 1);
+    req.onupgradeneeded = () => req.result.createObjectStore("bills");
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  return billDb;
+}
+async function billTx(mode, fn) {
+  const db = await openBillDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("bills", mode);
+    const req = fn(tx.objectStore("bills"));
+    tx.oncomplete = () => resolve(req.result);
+    tx.onerror = () => reject(tx.error || new Error("Could not save the bill photo on this device."));
+  });
 }
 
 // -------------------------------------------------------------- Local demo
@@ -153,5 +181,8 @@ function localStore() {
     async saveSettings(s) {
       mutate((d) => (d.settings = s));
     },
+    saveBill: (id, image) => billTx("readwrite", (s) => s.put(image, current() + "/" + id)),
+    loadBill: async (id) => (await billTx("readonly", (s) => s.get(current() + "/" + id))) ?? null,
+    deleteBill: (id) => billTx("readwrite", (s) => s.delete(current() + "/" + id)),
   };
 }

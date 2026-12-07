@@ -38,6 +38,49 @@ const state = {
 let store;
 let signupCurrency = null;
 
+// Bill photos: cached per expense id once downloaded. billDraft holds the
+// photo being edited in the open expense form.
+const bills = new Map();
+let billDraft = null; // { image, changed, busy, loading }
+const MAX_BILL_CHARS = 700_000; // keeps each photo well under Firestore's 1 MB document limit
+
+async function getBill(id) {
+  if (!bills.has(id)) bills.set(id, await store.loadBill(id));
+  return bills.get(id);
+}
+
+// Shrinks a phone photo to a JPEG small enough to store, keeping the text readable.
+async function compressImage(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error("That file isn't a photo the app can read."));
+      i.src = url;
+    });
+    let edge = 1600, quality = 0.8, out = "";
+    for (let tries = 0; tries < 10; tries++) {
+      const scale = Math.min(1, edge / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      out = c.toDataURL("image/jpeg", quality);
+      if (out.length <= MAX_BILL_CHARS) return out;
+      if (quality > 0.55) quality -= 0.1;
+      else edge = Math.round(edge * 0.8);
+    }
+    if (out.length > MAX_BILL_CHARS) throw new Error("That photo is too large. Try a closer, simpler shot of the bill.");
+    return out;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 // ------------------------------------------------------------------ helpers
 const h = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -147,7 +190,7 @@ function overviewView() {
         <span class="emoji">${h(c.emoji)}</span>
         <span class="grow">
           <b>${h(e.where || e.what || c.name)}</b>
-          <small>${h([e.where && e.what, c.name].filter(Boolean).join(" · "))}</small>
+          <small>${h([e.where && e.what, c.name].filter(Boolean).join(" · "))}${e.hasBill ? ` · <span aria-label="bill photo attached">🧾</span>` : ""}</small>
         </span>
         <span class="amt">
           <b>${h(money(inView(e), view()))}</b>
@@ -283,6 +326,7 @@ function openSheet(html) {
 function closeSheet() {
   $sheet.classList.remove("open");
   $sheet.innerHTML = "";
+  billDraft = null;
 }
 
 function expenseDetail(e) {
@@ -299,11 +343,51 @@ function expenseDetail(e) {
     ${row("Category", c.name)}
     ${row("Date", prettyDate(e.date))}
     ${row("Note", e.note)}
+    <div class="kv"><span>Bill</span><b>${e.hasBill ? "" : "No photo added"}</b></div>
+    ${e.hasBill ? `<div class="billview" id="billview"><span class="muted">Loading bill photo…</span></div>` : ""}
     <div class="actions">
       <button class="ghost danger" data-action="delete-expense" data-id="${h(e.id)}">Delete</button>
       <button class="secondary" data-action="edit-expense" data-id="${h(e.id)}">Edit</button>
       <button class="primary" data-action="close-sheet">Done</button>
     </div>`);
+  if (e.hasBill) {
+    getBill(e.id)
+      .then((image) => {
+        const box = document.getElementById("billview");
+        if (!box) return;
+        box.innerHTML = image
+          ? `<button data-action="view-bill" data-id="${h(e.id)}" aria-label="Open bill photo full screen">
+               <img class="billthumb" src="${image}" alt="Bill photo"></button>
+             <small>Tap the photo to see it full screen.</small>`
+          : `<span class="muted">The bill photo could not be found.</span>`;
+      })
+      .catch(() => {
+        const box = document.getElementById("billview");
+        if (box) box.innerHTML = `<span class="muted">Could not load the bill photo. Check your connection.</span>`;
+      });
+  }
+}
+
+function billBoxHtml() {
+  const d = billDraft;
+  if (d.busy || d.loading)
+    return `<span class="muted">${d.busy ? "Preparing photo…" : "Loading bill photo…"}</span>`;
+  const picker = (text, cls) => `
+    <label class="filebtn ${cls}">
+      <input type="file" accept="image/*" data-change="bill-file" class="sr-only">${text}
+    </label>`;
+  if (d.image)
+    return `
+      <img class="billthumb" src="${d.image}" alt="Bill photo">
+      <div class="billbtns">
+        ${picker("Replace", "secondary")}
+        <button type="button" class="ghost danger" data-action="remove-bill">Remove</button>
+      </div>`;
+  return picker(`📷 Add bill photo`, "billadd");
+}
+function refreshBillBox() {
+  const box = document.getElementById("billbox");
+  if (box) box.innerHTML = billBoxHtml();
 }
 
 function expenseForm(e) {
@@ -322,12 +406,39 @@ function expenseForm(e) {
       <label>What did you buy?<input name="what" maxlength="100" placeholder="Vegetables, shirt, flight ticket…" value="${h(v.what)}"></label>
       <label>Date<input name="date" type="date" required value="${h(v.date)}"></label>
       <label>Note (optional)<input name="note" maxlength="200" value="${h(v.note)}"></label>
+      <div class="field">
+        <span class="fieldname">Bill photo (optional)</span>
+        <div class="billbox" id="billbox"></div>
+      </div>
       <div class="actions">
         <button class="secondary" type="button" data-action="close-sheet">Cancel</button>
         <button class="primary" type="submit">Save</button>
       </div>
     </form>`);
+  const cached = e?.hasBill ? bills.get(e.id) : null;
+  billDraft = { image: cached || null, changed: false, busy: false, loading: !!e?.hasBill && !cached };
+  refreshBillBox();
+  if (billDraft.loading) {
+    const draft = billDraft;
+    getBill(e.id)
+      .then((image) => { if (billDraft === draft && !draft.changed) draft.image = image; })
+      .catch(() => toast("Could not load the bill photo."))
+      .finally(() => { draft.loading = false; if (billDraft === draft) refreshBillBox(); });
+  }
   if (!e) $sheet.querySelector("[name=amount]").focus();
+}
+
+function openViewer(image) {
+  const v = document.getElementById("viewer");
+  v.innerHTML = `
+    <button class="viewer-close" data-action="close-viewer" aria-label="Close">✕</button>
+    <img src="${image}" alt="Bill photo">`;
+  v.classList.add("open");
+}
+function closeViewer() {
+  const v = document.getElementById("viewer");
+  v.classList.remove("open");
+  v.innerHTML = "";
 }
 
 // ------------------------------------------------------------------ actions
@@ -359,9 +470,20 @@ const actions = {
   "open-expense": (el) => expenseDetail(state.expenses.find((e) => e.id === el.dataset.id)),
   "edit-expense": (el) => expenseForm(state.expenses.find((e) => e.id === el.dataset.id)),
   "close-sheet": closeSheet,
+  "remove-bill": () => {
+    billDraft = { image: null, changed: true, busy: false, loading: false };
+    refreshBillBox();
+  },
+  "view-bill": (el) => { const img = bills.get(el.dataset.id); if (img) openViewer(img); },
+  "close-viewer": closeViewer,
   "delete-expense": (el) =>
     run(async () => {
       if (!confirm("Delete this expense?")) return;
+      const doomed = state.expenses.find((e) => e.id === el.dataset.id);
+      if (doomed?.hasBill) {
+        await store.deleteBill(doomed.id).catch(() => {});
+        bills.delete(doomed.id);
+      }
       await store.deleteExpense(el.dataset.id);
       state.expenses = state.expenses.filter((e) => e.id !== el.dataset.id);
       closeSheet();
@@ -407,6 +529,7 @@ const submits = {
       const f = new FormData(form);
       const amount = Number(String(f.get("amount")).replace(/,/g, ".").replace(/\s/g, ""));
       if (!(amount > 0)) return toast("Enter an amount greater than zero.");
+      if (billDraft?.busy || billDraft?.loading) return toast("One moment, the bill photo is still loading.");
       const old = state.expenses.find((e) => e.id === form.dataset.id);
       const e = {
         id: old?.id || crypto.randomUUID(),
@@ -418,8 +541,18 @@ const submits = {
         what: f.get("what").trim(),
         date: f.get("date"),
         note: f.get("note").trim(),
+        hasBill: billDraft?.changed ? !!billDraft.image : !!old?.hasBill,
       };
+      // Save the photo first so an expense is never marked as having a bill that failed to upload.
+      if (billDraft?.changed && billDraft.image) {
+        await store.saveBill(e.id, billDraft.image);
+        bills.set(e.id, billDraft.image);
+      }
       await store.saveExpense(e);
+      if (billDraft?.changed && !billDraft.image && old?.hasBill) {
+        await store.deleteBill(e.id).catch(() => {});
+        bills.delete(e.id);
+      }
       state.expenses = state.expenses.filter((x) => x.id !== e.id).concat(e);
       // jump to the period containing the saved expense so it is visible
       state.year = Number(e.date.slice(0, 4));
@@ -447,6 +580,26 @@ const submits = {
 const changes = {
   "view-currency": (el) => saveSettings({ viewCurrency: el.value }),
   "default-currency": (el) => saveSettings({ defaultCurrency: el.value }),
+  "bill-file": (el) => {
+    const file = el.files?.[0];
+    if (!file || !billDraft) return;
+    const draft = billDraft;
+    const previous = draft.image;
+    draft.busy = true;
+    refreshBillBox();
+    run(async () => {
+      try {
+        draft.image = await compressImage(file);
+        draft.changed = true;
+      } catch (e) {
+        draft.image = previous;
+        throw e;
+      } finally {
+        draft.busy = false;
+        if (billDraft === draft) refreshBillBox();
+      }
+    });
+  },
 };
 function saveSettings(patch) {
   Object.assign(state.settings, patch);
@@ -459,7 +612,10 @@ document.addEventListener("click", (ev) => {
   if (el) actions[el.dataset.action]?.(el);
 });
 document.addEventListener("keydown", (ev) => {
-  if (ev.key === "Escape") closeSheet();
+  if (ev.key === "Escape") {
+    if (document.getElementById("viewer").classList.contains("open")) closeViewer();
+    else closeSheet();
+  }
   if (ev.key === "Enter" && ev.target.matches?.("g[data-action]")) actions[ev.target.dataset.action](ev.target);
 });
 document.addEventListener("submit", (ev) => {
