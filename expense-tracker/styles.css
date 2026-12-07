@@ -133,6 +133,31 @@ input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accen
 @keyframes up { from { transform: translateY(30px); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .panel { animation: none; } }
 
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.field { display: grid; gap: 5px; }
+.fieldname { font-size: 13px; font-weight: 600; color: var(--ink2); }
+.billbox { display: grid; gap: 10px; justify-items: start; }
+.form label.filebtn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; position: relative;
+  min-height: 46px; padding: 0 18px; border-radius: 10px; font-size: 16px; font-weight: 600; color: var(--ink); cursor: pointer;
+}
+.form label.billadd { width: 100%; border: 1.5px dashed var(--axis); background: var(--page); }
+.form label.filebtn:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+.billbtns { display: flex; gap: 10px; }
+.billthumb { display: block; max-width: 100%; max-height: 260px; border-radius: 10px; border: 1px solid var(--line); background: #fff; }
+.billview { display: grid; gap: 6px; justify-items: center; padding: 10px 0 4px; text-align: center; }
+
+#viewer { display: none; }
+#viewer.open {
+  display: grid; place-items: center; position: fixed; inset: 0; z-index: 40; background: #000; overflow: auto;
+  padding: calc(env(safe-area-inset-top) + 56px) 8px calc(env(safe-area-inset-bottom) + 12px);
+}
+#viewer img { max-width: 100%; height: auto; }
+.viewer-close {
+  position: fixed; top: calc(env(safe-area-inset-top) + 10px); right: 12px; width: 44px; height: 44px;
+  border-radius: 50%; background: rgba(255,255,255,.18); color: #fff; font-size: 20px;
+}
+
 #toast {
   position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 150px); transform: translateX(-50%);
   background: var(--ink); color: var(--page); padding: 10px 16px; border-radius: 999px; font-size: 14px;

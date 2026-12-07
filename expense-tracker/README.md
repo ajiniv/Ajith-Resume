@@ -47,8 +47,20 @@ protect the data.
 ## Where the data lives
 
 Each account's data is stored under `users/<user id>/` in Firestore:
-`expenses`, `categories` and `meta/settings`. Signing in with the same email on
-another phone or computer shows the same data.
+`expenses`, `categories`, `bills` and `meta/settings`. Signing in with the same
+email on another phone or computer shows the same data.
+
+## Bill photos
+
+Adding a photo of the bill is optional for every expense. In the expense form, tap
+**Add bill photo** to take a picture or pick one from the photo library; you can
+replace or remove it later with **Edit**. Expenses with a photo show 🧾 in the list,
+and the photo appears in the expense details (tap it to see it full screen).
+
+Photos are shrunk on the phone before saving (to under about 0.5 MB each, still
+readable) and stored in Firestore's `bills` collection, so no paid Firebase Storage
+plan is needed. Firestore's free plan holds 1 GB, roughly 2,000 or more bill photos.
+In demo mode the photos are kept in the browser's storage on that device.
 
 ## Currencies
 
